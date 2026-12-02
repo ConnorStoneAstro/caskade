@@ -620,3 +620,36 @@ def test_valid_transforms_take_batched_values(batch, scheme):
         result = sim.total(sim.get_values(scheme))
     assert tuple(result.shape) == batch
     assert np.allclose(backend.to_numpy(result), backend.to_numpy(sim.total()), atol=1e-5)
+
+
+def test_graph_updated_of_a_subclass():
+    class Sim(Module):
+        def __init__(self):
+            super().__init__()
+            self.seen = []  # only exists once ``Module.__init__`` has run
+            self.child = Module("child")
+
+        def _graph_updated(self):
+            super()._graph_updated()
+            # each child with whether its attribute is there, the attribute
+            # ``child``, and the number of hierarchical children
+            links = {key: self.__dict__.get(key) is node for key, node in self.children.items()}
+            self.seen.append((links, self.__dict__.get("child", "missing"), len(self.subgraphs)))
+
+    sim = Sim()  # not called before the subclass has set itself up
+    assert sim._modules == (sim, sim.child)
+    child = sim.child
+    # Each change is seen once and whole: the attribute is there with the link
+    assert sim.seen == [({"child": True}, child, 0)]
+    other, sub = Param("other", 2.0), Module("sub")
+    sim.link("other", other)
+    assert sim.seen[1:] == [({"child": True, "other": True}, child, 0)]
+    assert sim.static_params == (other,)
+    sim.child = None  # the attribute has its new value when the child is gone
+    assert sim.seen[2:] == [({"other": True}, None, 0)]
+    del sim.other
+    assert sim.seen[3:] == [({}, None, 0)]
+    sim.hierarchical_link("sub", sub)
+    assert sim.seen[4:] == [({"sub": True}, None, 1)]
+    sim.child = child
+    assert sim.seen[5:] == [({"sub": True, "child": True}, child, 1)]

@@ -239,3 +239,60 @@ def test_active_cache_in_a_compiled_function():
     assert np.allclose(run_with(first, jnp.array([10.0])), expected(0.5))
     assert np.allclose(run_with(first, jnp.array([20.0])), expected(0.5, 20.0))
     assert not sim._active_cache and not sim.active
+
+
+class Product(Module):
+    def __init__(self):
+        super().__init__()
+        self.a = Param("a", None, shape=())
+        self.b = Param("b", 2.0, shape=())
+        self.calls = 0
+
+    @active_cache
+    @forward
+    def compute(self, a, b):
+        self.calls += 1
+        return a * b
+
+    @forward
+    def run(self):
+        first = self.compute()
+        own = self.compute(params=backend.as_array([100.0]))
+        static = self.compute(static_params=backend.as_array([3.0]))
+        return first, own, static, self.compute()
+
+    @forward
+    def own_first(self):
+        own = self.compute(params=backend.as_array([100.0]))
+        return own, self.compute()
+
+
+def test_call_that_starts_a_simulation_is_not_cached():
+    # ``params`` and ``static_params`` start a simulation of its own. It is not
+    # answered with the result of this one, and its result is not kept here.
+    sim = Product()
+    result = sim.run(backend.as_array([1.0]))
+    assert [float(r) for r in result] == [2.0, 200.0, 3.0, 2.0]
+    assert sim.calls == 3
+    assert [float(r) for r in sim.own_first(backend.as_array([1.0]))] == [200.0, 2.0]
+
+
+def test_hierarchical_child_called_with_its_params():
+    class Parent(Module):
+        def __init__(self, child):
+            super().__init__()
+            self.hierarchical_link("child", child)
+
+        @forward
+        def run(self):
+            rows = self.child.get_values()
+            # one call for each copy, with its params as the last argument
+            each = [self.child.compute(row) for row in rows]
+            whole = self.child.compute()  # every copy at once, from the values held
+            return each, whole, self.child.compute()
+
+    parent = Parent(Product())
+    each, whole, again = parent.run([backend.as_array([1.0, 2.0, 3.0])])
+    assert [float(r) for r in each] == [2.0, 4.0, 6.0]
+    assert np.allclose(backend.to_numpy(whole), [2.0, 4.0, 6.0])
+    assert again is whole  # worked out once in the simulation of the parent

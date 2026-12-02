@@ -37,6 +37,12 @@ class StaticCache(MutableSet[str]):
     def __init__(self, module: "Module"):
         self._module = module
 
+    @classmethod
+    def _from_iterable(cls, iterable) -> set[str]:  # type: ignore[override]
+        # What ``|``, ``&``, ``-`` and ``^`` give: a set of names of its own,
+        # which is no longer a view into the module
+        return set(iterable)
+
     def _check(self, name: object):
         """Raise unless ``name`` is the name of an ``@forward`` method of the module."""
         module = self._module
@@ -159,7 +165,9 @@ class Module(Node, GetSetValues):
         self._static_names: set[str] = set()
         self._static_results: dict[str, tuple[Any, tuple]] = {}
         self._static_running: set[str] = set()
-        self._graph_updated()  # initialise the param tuples
+        # Initialise the param tuples. The ``_graph_updated`` of a subclass is
+        # for changes to the graph, and its ``__init__`` has not run yet
+        Module._graph_updated(self)
 
     @property
     def graphviz_style(self):
@@ -476,26 +484,30 @@ class Module(Node, GetSetValues):
         found = []
         # The values are only looked at here, so they are taken straight from
         # where they are kept (a dynamic or static param is never a pointer)
-        for param in self.dynamic_params if dynamic else ():
+        for param in self.dynamic_params + self.static_params if dynamic else self.static_params:
+            declared = param._shape
+            if declared is None:
+                continue  # without a declared shape there are no batch dimensions to find
             value = param._active_value
             if value is None:
                 value = param._stored_value
                 if value is None:
-                    return None  # the call that follows says which value is missing
-            if param._shape is not None and len(value.shape) != len(param._shape):
+                    # No value yet. The method may never ask for it, and if it
+                    # does it is told which value is missing
+                    continue
+            try:
+                ndim = len(value.shape)
+            except AttributeError:  # a plain number or sequence, from a list or dict of params
+                ndim = len(np.shape(value))
+            if ndim != len(declared):
                 found.append((param, value))
-        for param in self.static_params:
-            if param._shape is not None:
-                value = param._active_value
-                if value is None:
-                    value = param._stored_value
-                if value is not None and len(value.shape) != len(param._shape):
-                    found.append((param, value))
         if not found:
             return None
 
         params, values, batches = [], [], []
         for param, value in found:
+            if not hasattr(value, "shape"):
+                value = backend.as_array(value)  # so that it can be gone over, entry by entry
             extra = len(value.shape) - len(param.shape)
             # dimensions for hierarchical links below this module are not a batch of it
             batch = _split_batch_shape(self, param, tuple(value.shape[:extra]))[0]

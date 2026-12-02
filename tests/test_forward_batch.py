@@ -779,3 +779,75 @@ def test_random_pointer_in_a_batch_of_simulations():
     assert not np.allclose(noise[0], noise[1])
     assert not np.allclose(noise[1], noise[2])
     assert not noisy.active
+
+
+def test_param_with_no_value_does_not_stop_the_batch():
+    class Sim(Module):
+        def __init__(self):
+            super().__init__()
+            self.v = Param("v", np.arange(6.0).reshape(2, 3), shape=(3,))
+            self.u = Param("u", None, shape=())  # no value, and not every method needs one
+
+        @forward
+        def total(self):
+            return self.v.value.sum()
+
+        @forward
+        def needs(self, u):
+            return u
+
+    sim = Sim()
+    assert np.allclose(numpy(sim.total()), [3.0, 12.0])
+    with pytest.raises(FillParamsError, match="Param u in Module Sim has no value"):
+        sim.needs()
+
+
+class Plain(Module):
+    def __init__(self, name="plain"):
+        super().__init__(name)
+        self.a = Param("a", None, shape=())
+        self.b = Param("b", 1.0, shape=())
+
+    @forward
+    def first(self, a):
+        return a
+
+    @forward
+    def run(self, a, b):
+        return a + b
+
+
+def test_plain_values_in_a_list_or_dict_of_params():
+    # The values of a list or dict are handed over as they are, also when they
+    # are plain numbers. A (nested) sequence with batch dimensions is a batch.
+    sim = Plain()
+    a = sim.first(params=[2.0])
+    assert type(a) is float and a == 2.0
+    a = sim.first(params={"a": 3.0})
+    assert type(a) is float and a == 3.0
+    assert float(sim.run(params=[2.0])) == 3.0
+    assert np.allclose(numpy(sim.first(params=[[2.0, 3.0]])), [2.0, 3.0])
+    assert np.allclose(numpy(sim.run(params=[[2.0, 3.0]])), [3.0, 4.0])
+    # the same for the static params, here with a plain value for the whole batch
+    assert np.allclose(numpy(sim.run(params=[2.0], static_params=[[1.0, 2.0]])), [3.0, 4.0])
+
+
+def test_plain_values_below_hierarchical_links():
+    leaf = Plain("leaf")
+
+    class Holder(Module):
+        def __init__(self, name, child):
+            super().__init__(name)
+            self.hierarchical_link("child", child)
+
+        @forward
+        def run(self):
+            return leaf.a.value
+
+    top = Holder("top", Holder("mid", leaf))
+    rows = [[1.0, 2.0], [3.0, 4.0]]  # one dimension for each link
+    assert top.run(params=[rows]) is rows
+    assert top.run(params=[5.0]) == 5.0  # one value for every copy
+    with pytest.raises(ParamConfigurationError, match="at least 2 dimensions"):
+        top.run(params=[[1.0, 2.0]])
+    assert leaf.a.batch_shape == ()

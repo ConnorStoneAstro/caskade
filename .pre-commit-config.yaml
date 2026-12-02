@@ -20,6 +20,9 @@ repos:
         # Check the whole package as configured in pyproject.toml, whichever
         # of its files were changed
         files: ^(src/caskade/|pyproject\.toml$)
+        # The hook only looks at python files unless told otherwise, and a
+        # change to the mypy settings in pyproject.toml should run it as well
+        types_or: [python, pyi, toml]
         pass_filenames: false
         args: []
         additional_dependencies: ["numpy>=2"]

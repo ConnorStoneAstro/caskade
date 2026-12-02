@@ -37,6 +37,51 @@ _MOVED: dict[int, set["Node"]] = {}
 
 _MISSING = object()
 
+#: The nodes that have asked for ``update_graph`` while a change to the graph
+#: is being made (``_hold_updates``), by their ``id``. ``None`` the rest of the
+#: time.
+_HELD: Optional[dict[int, "Node"]] = None
+
+
+@contextmanager
+def _hold_updates():
+    """Hold back every ``update_graph`` until the block is left, then send them
+    as one.
+
+    A change to the graph is made in a few steps (the link, the attribute, the
+    list of a sequence). The nodes above are told once the last of them is
+    done, so ``_graph_updated`` never sees a change that is half made, and it
+    is called once for the whole change. A block inside another one leaves the
+    sending to the outermost.
+    """
+    global _HELD
+    if _HELD is not None:
+        yield
+        return
+    held = _HELD = {}
+    try:
+        yield
+    finally:
+        _HELD = None
+        if held:
+            _send_updates(held.values())
+
+
+def _send_updates(nodes):
+    """Tell ``nodes`` and every node above them that the graph below them has
+    changed, each of them once."""
+    upstream = list(nodes)
+    seen = {id(node) for node in upstream}
+    for node in upstream:  # ``upstream`` grows while it is being iterated
+        for parent in node._parents:
+            if id(parent) not in seen:
+                seen.add(id(parent))
+                upstream.append(parent)
+    for node in upstream:
+        node._hierarchy_depths_cache = None
+        node._run_notes_cache = None
+        node._graph_updated()
+
 
 def _user_stacklevel() -> int:
     """The ``stacklevel`` for ``warn`` that points a warning at the line outside
@@ -424,8 +469,9 @@ class Node:
         if not isinstance(child, Node):
             raise TypeError(f"child must be a Node object, not {type(child)}")
         # An explicit link never replaces an existing child, only assignment does
-        self._link(key, child)
-        super().__setattr__(key, child)
+        with _hold_updates():  # the nodes above are told once the attribute is there
+            self._link(key, child)
+            super().__setattr__(key, child)
 
     def hierarchical_link(self, key: str, child: "Node"):
         """
@@ -474,10 +520,11 @@ class Node:
             parent.hierarchical_link("child", child)
         """
 
-        self.link(key, child)
-        # Only once the link has succeeded is the child recorded as a subgraph
-        self._subgraphs.add(child)
-        self.update_graph()
+        with _hold_updates():
+            self.link(key, child)
+            # Only once the link has succeeded is the child recorded as a subgraph
+            self._subgraphs.add(child)
+            self.update_graph()
 
     def _unlink(self, key: str):
         if self.active:
@@ -562,21 +609,17 @@ class Node:
         has been updated. Each node is notified exactly once, however many paths
         lead to it. Node types that keep state derived from the graph (such as
         ``Module``) refresh it by overriding ``_graph_updated``."""
-        seen = {id(self)}
-        upstream = [self]
-        for node in upstream:  # ``upstream`` grows while it is being iterated
-            for parent in node._parents:
-                if id(parent) not in seen:
-                    seen.add(id(parent))
-                    upstream.append(parent)
-        for node in upstream:
-            node._hierarchy_depths_cache = None
-            node._run_notes_cache = None
-            node._graph_updated()
+        if _HELD is not None:
+            _HELD[id(self)] = self  # sent when the change being made is complete
+            return
+        _send_updates((self,))
 
     def _graph_updated(self):
         """Called once on a node whenever the graph at or below it has changed.
-        The base ``Node`` does nothing with this information."""
+        The base ``Node`` does nothing with this information.
+
+        The call comes when the change is complete, so the children, the
+        attributes and the contents of a collection all show the new graph."""
 
     @property
     def active(self) -> bool:
@@ -1265,24 +1308,31 @@ class Node:
                 )
             # check for trying setting an attr with its own setter, allow the setter to handle throwing errors (e.g. value)
             if not hasattr(getattr(type(self), key, None), "fset"):
-                self._link(key, value, replace=True)
+                with _hold_updates():  # the nodes above are told once the attribute is there
+                    self._link(key, value, replace=True)
+                    super().__setattr__(key, value)
+                return
         else:
             try:
                 is_child = key in self._children
             except AttributeError:  # ``Node.__init__`` has not run yet
                 is_child = False
             if is_child:
-                self._unlink(key)
-                self._freed.add(key)  # a node may be assigned to this name again
+                with _hold_updates():
+                    self._unlink(key)
+                    self._freed.add(key)  # a node may be assigned to this name again
+                    super().__setattr__(key, value)
+                return
 
         super().__setattr__(key, value)
 
     def __delattr__(self, key: str):
         """Intercept attribute deletion to remove links."""
-        if key in self.children:
-            self._unlink(key)
-        self._freed.discard(key)
-        super().__delattr__(key)
+        with _hold_updates():  # the nodes above are told once the attribute is gone
+            if key in self.children:
+                self._unlink(key)
+            self._freed.discard(key)
+            super().__delattr__(key)
 
 
 class Memo:

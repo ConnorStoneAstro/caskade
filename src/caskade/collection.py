@@ -1,7 +1,7 @@
 from collections.abc import Iterable, Iterator, Mapping, MutableMapping, MutableSequence, Sequence
 from typing import Any, Optional, Self, Union, overload
 
-from .base import Node, NodeType
+from .base import Node, NodeType, _hold_updates
 from .param import Param
 from .mixins import GetSetValues
 from .errors import GraphError
@@ -35,11 +35,20 @@ class NodeCollection(Node, GetSetValues):
             )
         self._check_nodes(keyed.values())
         previous = dict(self._children)
-        try:
-            self._sync_children(keyed)
-        except Exception:
-            self._sync_children(previous)  # these were valid before, so this cannot fail
-            raise
+        # A new child takes the place of a plain attribute of the same name
+        replaced = {
+            key: self.__dict__[key]
+            for key in keyed
+            if key not in previous and key in self.__dict__
+        }
+        with _hold_updates():  # the nodes above are told once, of the complete change
+            try:
+                self._sync_children(keyed)
+            except Exception:
+                self._sync_children(previous)  # these were valid before, so this cannot fail
+                for key, value in replaced.items():
+                    object.__setattr__(self, key, value)
+                raise
 
     def _check_nodes(self, nodes: Iterable):
         for node in nodes:
@@ -247,8 +256,9 @@ class _NodeSequence(NodeCollection, Sequence[Node]):
                     f"Two different nodes named '{node.name}' cannot be held in the same "
                     f"{type(self).__name__} ({self.name}), as its nodes are linked by name"
                 )
-        self._set_children(keyed)
-        self._nodes = nodes
+        with _hold_updates():  # the nodes above are told once the sequence is in place
+            self._set_children(keyed)
+            self._nodes = nodes
 
     def _new(self, nodes: Iterable[Node]) -> Self:
         """A new sequence of the same type and name holding ``nodes``."""

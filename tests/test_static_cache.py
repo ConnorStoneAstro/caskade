@@ -270,6 +270,17 @@ def test_result_made_from_another_stored_result():
     with pytest.warns(StaticCacheWarning, match=r"'twice' of 'blur'.*\['sigma'\]"):
         blur.image_twice(amp(1.0))
 
+    # Made again from the result of ``kernel`` that is out of date, it is out
+    # of date as well and goes on saying so
+    with pytest.warns(StaticCacheWarning, match=r"'kernel' of 'blur'.*\['sigma'\]"):
+        assert number(blur.twice()) == 40.0
+    for _ in range(2):
+        with pytest.warns(StaticCacheWarning, match=r"'twice' of 'blur'.*\['sigma'\]"):
+            blur.image_twice(amp(1.0))
+    blur.kernel()
+    assert number(quiet(blur.twice)) == 60.0
+    assert number(quiet(blur.image_twice, amp(1.0))) == 60.0
+
 
 class Shapes(Module):
     def __init__(self):
@@ -431,3 +442,23 @@ def test_stored_result_goes_with_a_copy(how):
     assert np.allclose(number(quiet(other.table)), 50.0)
     other.static_cache.discard("table")  # the copy has a set of its own
     assert sim.static_cache == {"table"}
+
+
+def test_set_operators_give_a_set_of_their_own():
+    blur = Blur()
+    blur.static_cache = {"kernel"}
+    both = blur.static_cache | {"twice"}
+    assert type(both) is set and both == {"kernel", "twice"}
+    assert blur.static_cache == {"kernel"}  # the module was not changed
+    assert blur.static_cache & {"kernel", "twice"} == {"kernel"}
+    assert blur.static_cache - {"kernel"} == set()
+    assert blur.static_cache ^ {"twice"} == {"kernel", "twice"}
+
+    # the in-place ones change the module
+    blur.static_cache |= {"twice"}
+    assert blur.static_cache == {"kernel", "twice"}
+    blur.static_cache -= {"kernel"}
+    assert blur.static_cache == {"twice"}
+    with pytest.raises(NodeConfigurationError):
+        blur.static_cache |= {"missing"}
+    assert blur.static_cache == {"twice"}

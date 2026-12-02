@@ -73,26 +73,50 @@ class _ParamValue:
         return target.value
 
 
+def _shape_of(value) -> tuple[int, ...]:
+    """The shape of the value of a param. A simulation that is given a list or
+    a dict of params holds each value as it was given, which may be a plain
+    number or a (nested) sequence."""
+    try:
+        return tuple(value.shape)
+    except AttributeError:
+        return np.shape(value)
+
+
+class _Reads(set["Param"]):
+    """The params whose ``value`` was read while someone was asking
+    (``_record_reads``).
+
+    ``stored`` is for the results of ``Module.static_cache`` that were used
+    along the way. It holds what each of them was made from, as that result
+    recorded it: ``(param, value, node_type)``.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stored: list[tuple] = []
+
+
 #: The params whose ``value`` has been read, while someone is asking
 #: (``_record_reads``). ``None`` the rest of the time.
-_READS: Optional[set["Param"]] = None
+_READS: Optional[_Reads] = None
 
 
 @contextmanager
-def _record_reads() -> Iterator[set["Param"]]:
+def _record_reads() -> Iterator[_Reads]:
     """Collect the params whose ``value`` is read while the block runs. This is
     how a result kept in ``Module.static_cache`` knows which params it was
     made from."""
     global _READS
     outer = _READS
-    reads: set[Param] = set()
-    _READS = reads
+    reads = _READS = _Reads()
     try:
         yield reads
     finally:
         _READS = outer
         if outer is not None:  # what an inner block read, the outer one read as well
             outer.update(reads)
+            outer.stored.extend(reads.stored)
 
 
 class Param(Node):
@@ -449,7 +473,7 @@ class Param(Node):
         value = self._peek()
         # 1. Handle cases where no shape template is defined
         if self._shape is None:
-            return tuple(value.shape) if value is not None else ()
+            return _shape_of(value) if value is not None else ()
 
         # 2. If value is missing, return the template as-is
         if value is None:
@@ -458,7 +482,7 @@ class Param(Node):
         # 3. Fill wildcards (None) in _shape using the trailing dimensions of value
         # Negative indexing handles the alignment automatically
         n = len(self._shape)
-        return tuple(v if s is None else s for s, v in zip(self._shape, value.shape[-n:]))
+        return tuple(v if s is None else s for s, v in zip(self._shape, _shape_of(value)[-n:]))
 
     @shape.setter
     def shape(self, shape: Optional[Iterable]):
@@ -516,7 +540,8 @@ class Param(Node):
             value = None
         if value is None:
             return ()
-        return tuple(value.shape[: len(value.shape) - len(self.shape)])
+        shape = _shape_of(value)
+        return shape[: len(shape) - len(self.shape)]
 
     @batch_shape.setter
     def batch_shape(self, batch_shape: tuple[int, ...]):

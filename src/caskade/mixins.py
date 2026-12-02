@@ -550,6 +550,10 @@ class GetSetValues:
         transform_attr: str,
     ):
         if isinstance(init_params, backend.array_type):
+            if not param_list:
+                # Nothing to transform. The empty array that ``get_values`` gives
+                # for no params comes back as it is
+                return init_params
             trans_params = []
             batch = len(init_params.shape) > 1
             B = tuple(init_params.shape[:-1]) if batch else ()

@@ -11,7 +11,8 @@ class ActiveContext:
     values of a simulation. On exit the values are cleared again.
 
     A simulation may be started while another one is running, from the same
-    module or from one above it. The values, the pointer values and the
+    module, from one above it, or from any module that shares a param or a
+    module with this one. The values, the pointer values and the
     ``@active_cache`` results of the outer simulation are then set aside for
     as long as the inner one runs, and are put back when it has finished. Any
     value that the inner simulation is not given is the one the outer
@@ -38,8 +39,17 @@ class ActiveContext:
         module = self.module
         # Below an online module every node is marked for the run already
         self.send = not module.online
-        self.nested = module.active
-        if self.nested:
+        # A simulation may be running already, here or on any node below (a
+        # param or a module that this one shares with another simulator). Most
+        # nodes hold no memo at all, which is quick to see
+        nested = module.active
+        if not nested:
+            for node, _ in module._notes(MemoKind.RUN):
+                if node._memos and node.active:
+                    nested = True
+                    break
+        self.nested = nested
+        if nested:
             self.state = [p._active_value for p in module.all_params]
             for p in module.pointer_params:
                 p._active_value = None  # worked out from the values of the outer simulation

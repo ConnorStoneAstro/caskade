@@ -34,11 +34,11 @@ def _static_call(self, wrapped, name, args, kwargs):
                 f"'{name}' of '{self.name}' is in the static_cache of the module and has no "
                 "stored result. Call it outside a simulation before it is used in one."
             ) from None
-        changed = [
+        changed = {
             param.name
             for param, value, node_type in made_from
             if param._stored_value is not value or param.node_type is not node_type
-        ]
+        }
         if changed:
             warn(
                 StaticCacheWarning(
@@ -49,8 +49,9 @@ def _static_call(self, wrapped, name, args, kwargs):
                 stacklevel=_user_stacklevel(),
             )
         if _param._READS is not None:
-            # used to make another stored result, which then depends on the same params
-            _param._READS.update(param for param, _, _ in made_from)
+            # Used to make another stored result. That one is made from the same
+            # values as this one was, which may not be the values of today
+            _param._READS.stored.extend(made_from)
         return result
 
     # While the method runs it is an ordinary ``@forward`` method, so that a
@@ -72,10 +73,11 @@ def _static_call(self, wrapped, name, args, kwargs):
             ),
             stacklevel=_user_stacklevel(),
         )
-    results[name] = (
-        result,
-        tuple((p, p._stored_value, p.node_type) for p in reads if not p.dynamic),
-    )
+    made_from = [(p, p._stored_value, p.node_type) for p in reads if not p.dynamic]
+    made_from += reads.stored
+    # each (param, value) once, however many times it was come across
+    unique = {(id(p), id(value), node_type): (p, value, node_type) for p, value, node_type in made_from}
+    results[name] = (result, tuple(unique.values()))
     return result
 
 
@@ -312,7 +314,11 @@ def active_cache(method):
     returned without entering the other decorators at all.
 
     A simulation that is started inside another one (see ``forward``) has a
-    cache of its own, it is never handed a result of the outer simulation.
+    cache of its own, it is never handed a result of the outer simulation. A
+    call that starts one is itself never answered from the cache and never
+    stored in it. For an ``@forward`` method these are the calls given
+    ``params`` or ``static_params``, and the calls to a hierarchical child
+    with its params as the last argument.
 
     Examples
     --------
@@ -345,10 +351,20 @@ def active_cache(method):
         flux, peak = model.compute_flux(wavelengths)
     """
 
+    is_forward = hasattr(method, "_caskade_forward")
+
     @functools.wraps(method)
     def wrapped(self, *args, **kwargs):
         # If not in a simulation, just call the method without caching
         if not self.active:
+            return method(self, *args, **kwargs)
+        # A call that is given the values of a simulation starts one of its
+        # own (see ``forward``). Its result does not belong to this simulation
+        if is_forward and (
+            "params" in kwargs
+            or "static_params" in kwargs
+            or (args and self.dynamic_params and not self.online)
+        ):
             return method(self, *args, **kwargs)
 
         # One result per decorated method, keyed by the decorated method itself

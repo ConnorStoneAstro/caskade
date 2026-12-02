@@ -7,6 +7,8 @@ import pytest
 from caskade import (
     ActiveContext,
     GraphError,
+    LinkToAttributeError,
+    LinkToAttributeWarning,
     NodeList,
     NodeTuple,
     NodeDict,
@@ -693,3 +695,80 @@ def test_collection_plain_attributes_and_operators():
     # The base class holds no nodes of its own
     with pytest.raises(NotImplementedError):
         len(NodeCollection(name="base"))
+
+
+def test_failed_change_puts_a_plain_attribute_back():
+    # A new child takes the place of a plain attribute of the same name. When
+    # the change fails further on, the attribute is put back with the rest.
+    p = Param("p", 1.0)
+    nd = NodeDict()
+    nd.note = 7
+    with pytest.warns(LinkToAttributeWarning, match="'note'"):
+        with pytest.raises(GraphError, match="already linked"):
+            nd.update({"note": p, "alias": p})  # the same node under two keys
+    assert nd.note == 7
+    assert len(nd) == 0 and not p.parents
+
+    nl = NodeList([Param("first", 1.0)])
+    nl.x = 3
+    with pytest.warns(LinkToAttributeWarning, match="'x'"):
+        with pytest.raises(LinkToAttributeError):
+            nl.extend([Param("x", 1.0), Param("children", 1.0)])  # the name of a property
+    assert nl.x == 3
+    assert [node.name for node in nl] == ["first"] and list(nl.children) == ["first"]
+
+
+def test_nodes_above_are_told_once_the_change_is_complete():
+    seen = []
+
+    class Sim(Module):
+        def __init__(self):
+            super().__init__()
+            self.parts = NodeList([Param("a", 1.0)], name="parts")
+            self.table = NodeDict({"a": self.parts[0]}, name="table")
+
+        def _graph_updated(self):
+            super()._graph_updated()
+            if "table" not in self.children:
+                return  # still being put together
+            # what the collections hold, each seen in two ways
+            parts, table = self.parts, self.table
+            seen.append(
+                (
+                    [node.name for node in parts],
+                    list(parts.children),
+                    [key for key in table if getattr(table, key) is table[key]],
+                    sorted(p.name for p in self.static_params),
+                )
+            )
+
+    sim = Sim()
+    a = sim.parts[0]
+    b, c, d = (Param(name, 1.0) for name in "bcd")
+
+    def told(change):
+        seen.clear()
+        change()
+        return seen
+
+    assert told(lambda: sim.parts.append(b)) == [(["a", "b"], ["a", "b"], ["a"], ["a", "b"])]
+    # several nodes in one step are one change
+    names = ["a", "b", "c", "d"]
+    assert told(lambda: sim.parts.extend([c, d])) == [(names, names, ["a"], names)]
+    names = names[::-1]
+    assert told(sim.parts.reverse) == [(names, names, ["a"], sorted(names))]
+    assert told(lambda: sim.parts.__setitem__(slice(0, 3), [b])) == [
+        (["b", "a"], ["b", "a"], ["a"], ["a", "b"])
+    ]
+    assert told(lambda: sim.table.update(c=c, d=d)) == [
+        (["b", "a"], ["b", "a"], ["a", "c", "d"], ["a", "b", "c", "d"])
+    ]
+    assert told(sim.table.clear) == [(["b", "a"], ["b", "a"], [], ["a", "b"])]
+
+    # a change that fails leaves everything as it was, whatever is said about it
+    with pytest.raises(GraphError):
+        told(lambda: sim.parts.extend([c, Param("c", 2.0)]))
+    with pytest.raises(GraphError):
+        told(lambda: sim.table.update(c=c, other=c))
+    assert all(entry == (["b", "a"], ["b", "a"], [], ["a", "b"]) for entry in seen)
+    assert a.parents == {sim.parts} and not c.parents
