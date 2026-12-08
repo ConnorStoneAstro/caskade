@@ -4,8 +4,20 @@
 #   pre-commit install            # run automatically on `git commit`
 #   pre-commit run --all-files    # run by hand
 #
-# Both tools are configured in pyproject.toml.
+# ruff and mypy are configured in pyproject.toml.
 repos:
+  - repo: https://github.com/kynan/nbstripout
+    rev: 0.9.2
+    hooks:
+      - id: nbstripout
+        name: nbstripout (clear notebook outputs)
+        # The tutorials are committed without outputs, the docs build runs them.
+        # A commit that has outputs is stopped and the outputs are cleared, so
+        # `git add` the notebook again and repeat the commit
+        files: ^docs/source/notebooks/.*\.ipynb$
+        # Leave the cell ids alone, renumbering them shows up as a change in every cell
+        args: [--keep-id]
+
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.17.6
     hooks:

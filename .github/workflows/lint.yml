@@ -1,4 +1,5 @@
-# Runs the linter and the type checker, as configured in .pre-commit-config.yaml
+# Runs the linter and the type checker, and checks the tutorial notebooks have no
+# outputs, as configured in .pre-commit-config.yaml
 
 name: Lint
 

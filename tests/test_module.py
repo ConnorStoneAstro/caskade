@@ -653,3 +653,70 @@ def test_graph_updated_of_a_subclass():
     assert sim.seen[4:] == [({"sub": True}, None, 1)]
     sim.child = child
     assert sim.seen[5:] == [({"sub": True, "child": True}, child, 1)]
+
+
+def test_param_order_names_the_holder_of_each_param():
+    """Each param is listed under the module that holds it, whatever else is
+    linked to it."""
+
+    class Sub(Module):
+        def __init__(self, name):
+            super().__init__(name)
+            self.x0 = Param("x0", 1.0, shape=(), dynamic=True)
+            self.q = Param("q", 1.0, shape=(), dynamic=True)
+
+    class Top(Module):
+        def __init__(self, first, second):
+            super().__init__("top")
+            self.first = first
+            self.second = second
+
+    first, second = Sub("first"), Sub("second")
+    top = Top(first, second)
+    assert top.param_order() == "first: x0, first: q, second: x0, second: q"
+
+    # A param that another param points to is still a param of its module
+    second.x0 = first.x0  # first.x0 now comes after the pointer in the order of the graph
+    assert [p.name for p in top.dynamic_params] == ["q", "x0", "q"]
+    assert top.param_order() == "first: q, first: x0, second: q"
+
+    # ... and so is a param that was also put in a collection
+    keep = NodeList([first.x0, first.q])  # noqa: F841 (the list is a parent of both)
+    assert top.param_order() == "first: q, first: x0, second: q"
+
+    # A param that no module holds, reached through pointers alone, has its own name
+    time = Param("time", 0.0, shape=(), dynamic=True)
+    first.x0.to_pointer(lambda p: p.time.value, time)
+    assert top.param_order() == "first: q, time, second: q"
+
+    # A group to itself is a line to itself
+    time.group = 1
+    assert top.param_order() == "first: q, second: q\ntime"
+
+
+def test_param_order_of_params_in_a_collection_or_two_modules():
+    class Holder(Module):
+        def __init__(self, name, params=None):
+            super().__init__(name)
+            if params is not None:
+                self.extras = params  # becomes a NodeList named "extras"
+
+    a = Param("a", 1.0, shape=(), dynamic=True)
+    b = Param("b", 2.0, shape=(), dynamic=True)
+    holder = Holder("holder", [a, b])
+    # No module has these as a child, the collection that holds them is named
+    assert holder.param_order() == "extras: a, extras: b"
+
+    # Held by two modules: the first of them in the order of the graph, every time
+    one, two = Holder("one"), Holder("two")
+    top = Module("top")
+    top.one = one
+    top.two = two
+    shared = Param("shared", 1.0, shape=(), dynamic=True)
+    two.shared = shared
+    one.shared = shared
+    assert [node.name for node in top.topological_ordering()][:3] == ["top", "one", "two"]
+    assert top.param_order() == "one: shared"
+    # A module with the param as a child comes before a collection that has it
+    top.others = [shared]
+    assert top.param_order() == "one: shared"

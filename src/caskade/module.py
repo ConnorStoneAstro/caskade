@@ -205,29 +205,45 @@ class Module(Node, GetSetValues):
                     subgraph_kwargs.append(f"{key}_dims")
         self.subgraph_kwargs = tuple(subgraph_kwargs)
 
-    def param_order(self):
+    def param_order(self) -> str:
         """
         Return a human-readable string of dynamic parameter ordering.
 
         Each line corresponds to a parameter group and lists the parameters
-        in the format ``parent_name: param_name``.
+        in the format ``holder_name: param_name``. The holder is the module
+        that has the parameter as a child. For a parameter that no module
+        holds directly it is the collection that has it as a child, and a
+        parameter that is only reached through a pointer is listed by its
+        name alone. If several nodes hold the same parameter, the first one in
+        ``topological_ordering()`` is named.
 
         Returns
         -------
         str
             Multi-line string describing the dynamic parameter order.
         """
+        # The parents of a param are a set and may include pointer params and
+        # collections, so the holder is looked up in the order of the graph
+        nodes = self.topological_ordering()
+        holder: dict[Param, Node] = {}
+        for is_holder in (
+            lambda node: isinstance(node, Module),
+            lambda node: not isinstance(node, Param),
+        ):
+            for node in nodes:
+                if is_holder(node):
+                    for child in node._children.values():
+                        if isinstance(child, Param):
+                            holder.setdefault(child, node)
+
+        def label(param: Param) -> str:
+            if param in holder:
+                return f"{holder[param].name}: {param.name}"
+            return param.name
+
         res = []
         for g in self.dynamic_param_groups:
-            res.append(
-                ", ".join(
-                    tuple(
-                        f"{next(iter(p.parents)).name}: {p.name}"
-                        for p in self.dynamic_params
-                        if p.group == g
-                    )
-                )
-            )
+            res.append(", ".join(label(p) for p in self.dynamic_params if p.group == g))
         return "\n".join(res)
 
     @property

@@ -898,9 +898,11 @@ class Param(Node):
 
         Parameters
         ----------
-        value : ArrayLike or None, optional
+        value : ArrayLike, float, int, sequence, or None, optional
             The value to check. If ``None`` (default), the parameter's
-            current value is used.
+            current value is used. A value that is not an array of the
+            backend (a number, a list, a ``numpy`` array) is converted as it
+            would be when set as the value of the parameter.
 
         Returns
         -------
@@ -915,6 +917,8 @@ class Param(Node):
             value = self.value
         if value is None:
             return True
+        if not isinstance(value, backend.array_type):
+            value = backend.as_array(value, dtype=self.dtype, device=self.device)
         if self.valid[0] is not None and self.valid[1] is not None:
             if backend.any(value < self.valid[0]) or backend.any(value > self.valid[1]):
                 warn(InvalidValueWarning(self.name, value, self.valid))

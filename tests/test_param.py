@@ -358,6 +358,28 @@ def test_valid():
         p.valid = (None, -2)
 
 
+@pytest.mark.parametrize("valid", [(0.01, 1), (0, None), (None, 1)])
+def test_is_valid_of_a_plain_value(valid):
+    """A number, a list or a numpy array is checked like the array it would be
+    stored as, and the warning can show it."""
+    p = Param("p", 0.5, valid=valid)
+    low, high = valid
+    outside = -3.0 if low is not None else 2.0
+    for value in (outside, int(outside), [outside, 0.5], np.array([0.5, outside])):
+        with pytest.warns(InvalidValueWarning, match=str(float(outside))):
+            assert p.is_valid(value) is False
+    for value in (0.5, [0.5, 0.75], np.array(0.5)):
+        assert p.is_valid(value) is True
+    # A limit on one side is not part of the range, limits on both sides are
+    limit = low if low is not None else high
+    if None in valid:
+        with pytest.warns(InvalidValueWarning):
+            assert p.is_valid(limit) is False
+    else:
+        assert p.is_valid(limit) is True
+    assert p.value == 0.5  # checking a value does not set it
+
+
 def test_full_valid_grad():
     if backend.backend == "numpy":
         pytest.skip("Numpy backend does not support gradients")
