@@ -224,3 +224,49 @@ def test_fill_params_array_error_without_shapes():
     b = Param("b", 3.0, shape=())
     error = FillParamsArrayError("sim", backend.make_array([1.0, 2.0]), (a, b))
     assert "3" in str(error) and "sim" in str(error)
+
+
+@pytest.mark.parametrize("valid", [False, True], ids=["plain", "valid"])
+def test_params_given_as_a_single_number(valid):
+    # Params are a vector, a single value is a vector of length one, never a scalar
+    class Sim(Module):
+        def __init__(self):
+            super().__init__("sim")
+            self.a = Param("a", 2.0, valid=(0, None), dynamic=True)
+            self.b = Param("b", 3.0)
+
+        @forward
+        def f(self, a, b):
+            return a + b
+
+    sim = Sim()
+    vector = backend.make_array([5.0])  # the vector of a single value
+    scalar = backend.make_array(5.0)
+
+    def call(params=None):
+        # Inside a ValidContext the params are in the unconstrained space,
+        # so the values to give are asked for there as well
+        if valid:
+            with ValidContext(sim):
+                return sim.f(sim.get_values() if params is None else params)
+        return sim.f(sim.get_values() if params is None else params)
+
+    assert backend.to_numpy(call()).item() == 5.0  # 2 + 3
+    with pytest.raises(FillParamsError, match="single number"):
+        call(scalar)
+    with pytest.raises(FillParamsError, match="single number"):
+        call(5.0)
+    with pytest.raises(FillParamsError, match="single number"):
+        call(backend.make_array([[5.0]])[0, 0])  # an entry of a batch, not a vector
+    with pytest.raises(FillParamsError, match=r"shape \(1,\)"):
+        sim.set_values(scalar)
+    with pytest.raises(FillParamsError, match="single number"):
+        sim.set_values(5.0, dynamic=False)
+    with pytest.raises(FillParamsError, match="single number"):
+        sim.to_valid(scalar)
+
+    # The vector of one entry is a single simulation, not a batch
+    sim.set_values(vector)
+    assert sim.a.value.shape == ()
+    assert backend.to_numpy(sim.f()).shape == ()
+    assert backend.to_numpy(call(vector)).shape == ()

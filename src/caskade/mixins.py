@@ -1,5 +1,6 @@
 from typing import TYPE_CHECKING, Any, Optional, Mapping, Sequence, Union, Callable
 from math import prod
+from numbers import Number
 import numpy as np
 
 from .param import Param
@@ -64,6 +65,26 @@ def _link_shape(viewer: Node, param: Param) -> tuple[int, ...]:
     if viewer._hierarchy_depths().get(param, 0) == 0:
         return ()
     return _split_batch_shape(viewer, param)[1]
+
+
+def _check_not_scalar(name: str, params) -> None:
+    """Params are given as a vector of values (or a list or mapping of them),
+    never as a single number. A single value is a vector of length one.
+
+    Raises
+    ------
+    FillParamsError
+        If ``params`` is a number or an array with no dimensions.
+    """
+    if isinstance(params, Number) or (
+        isinstance(params, backend.array_type) and len(params.shape) == 0
+    ):
+        raise FillParamsError(
+            f"The params of '{name}' were given as a single number (a {type(params).__name__} "
+            "with no dimensions). Params are a vector with one entry for each value, the way "
+            "`get_values()` returns them, so a single value is a vector of length one, shape "
+            "(1,). Dimensions in front of the vector are a batch of simulations."
+        )
 
 
 class GetSetValues:
@@ -169,7 +190,7 @@ class GetSetValues:
             It is ``self`` unless ``params`` was found inside a Mapping that was
             given to a module higher in the graph.
         """
-
+        _check_not_scalar(self.name, params)
         if isinstance(params, backend.array_type):
             if params.shape[-1] == 0:
                 return  # No parameters to fill
@@ -549,6 +570,7 @@ class GetSetValues:
         param_list: tuple[Param, ...],
         transform_attr: str,
     ):
+        _check_not_scalar(self.name, init_params)
         if isinstance(init_params, backend.array_type):
             if not param_list:
                 # Nothing to transform. The empty array that ``get_values`` gives
